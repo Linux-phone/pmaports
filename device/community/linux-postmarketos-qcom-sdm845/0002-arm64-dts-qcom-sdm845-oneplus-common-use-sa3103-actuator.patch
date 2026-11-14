@@ -1,0 +1,33 @@
+From: Vasiliy Doylov <nekocwd@mainlining.org>
+Subject: [PATCH 2/3] arm64: dts: qcom: sdm845-oneplus-common: use SA3103 as sub camera actuator
+
+The IMX376K sub camera module uses an SA3103 VCM at address
+0x0d on cci_i2c1, not an LC898217XC at 0x74. Point lens-focus
+at the SA3103 so autofocus works on the sub camera.
+
+Signed-off-by: Vasiliy Doylov <nekocwd@mainlining.org>
+---
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
+@@ -701,8 +701,6 @@
+ };
+ 
+ &cci_i2c1 {
+-	/* sa,sa3103 @0d */
+-
+ 	sub_cam: camera@10 {
+ 		compatible = "sony,imx376k";
+ 		reg = <0x10>;
+@@ -736,9 +734,9 @@
+ 		};
+ 	};
+ 
+-	sub_cam_actuator: actuator@74 {
+-		compatible = "onnn,lc898217xc";
+-		reg = <0x74>;
++	sub_cam_actuator: actuator@d {
++		compatible = "sa,sa3103";
++		reg = <0x0d>;
+ 		vana-supply = <&sub_cam_vaf>;
+ 		vdd-supply = <&cam_vio_1p8>;
+ 	};

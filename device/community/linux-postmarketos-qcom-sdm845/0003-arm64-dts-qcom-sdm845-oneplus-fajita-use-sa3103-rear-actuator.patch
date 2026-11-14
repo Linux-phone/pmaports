@@ -1,0 +1,43 @@
+From: Jules Mercier <jules.mercier.fr@gmail.com>
+Subject: [PATCH 3/3] arm64: dts: qcom: sdm845-oneplus-fajita: use SA3103 as rear camera actuator
+
+On the OnePlus 6T, the main (IMX519) camera module uses an SA3103
+VCM at address 0x0c on cci_i2c0 instead of the LC898217XC at 0x72
+found on the OnePlus 6. The LC898217XC driver fails all writes with
+-ENXIO on this device while a chip ACKs at 0x0c. Override the rear
+camera actuator for fajita so main camera autofocus works.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
+index 7ffcad24d505..cfdda713bd99 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
+@@ -43,6 +43,17 @@ main_cam_ois: main-cam-ois-regulator {
+ 	};
+ };
+ 
++&cci_i2c0 {
++	/delete-node/ actuator@72;
++
++	rear_cam_actuator_6t: actuator@c {
++		compatible = "sa,sa3103";
++		reg = <0x0c>;
++		vana-supply = <&main_cam_vaf>;
++		vdd-supply = <&cam_vio_1p8>;
++	};
++};
++
+ &display_panel {
+ 	status = "okay";
+ 
+@@ -91,6 +102,10 @@ codec {
+ 	};
+ };
+ 
++&rear_cam {
++	lens-focus = <&rear_cam_actuator_6t>;
++};
++
+ &rmi4_f12 {
+ 	touchscreen-y-mm = <148>;
+ };

@@ -1,0 +1,346 @@
+From: Vasiliy Doylov <nekocwd@mainlining.org>
+Subject: [PATCH 1/2] media: i2c: Add driver for SA3103 VCM
+
+SA3103 is a 11 bit DAC, designed for linear control
+of voice coil motor. This driver creates a V4L2 subdevice
+and provides control to set the desired focus.
+
+Ported from the 6.14-based NekoCWD/845-linux tree to the
+sdm845-mainline 7.1-dev branch, using the v4l2-cci helpers
+and the runtime PM scheme of the in-tree lc898217xc driver.
+
+Signed-off-by: Vasiliy Doylov <nekocwd@mainlining.org>
+---
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 06c46123b133..e83fe79f1e1c 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -990,6 +990,14 @@ config VIDEO_LC898217XC
+ 	  capability. This is designed for linear control of
+ 	  voice coil motors, controlled via I2C serial interface.
+ 
++config VIDEO_SA3103
++	tristate "SA3103 lens voice coil support"
++	select V4L2_CCI_I2C
++	help
++	  This is a driver for the SA3103 camera lens voice coil.
++	  SA3103 is a 11 bit DAC. This is designed for linear control of
++	  voice coil motors, controlled via I2C serial interface.
++
+ endif
+ 
+ menu "Flash devices"
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index fa6a606dbecf..3ebbfe24f4b0 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -137,6 +137,7 @@ obj-$(CONFIG_VIDEO_S5K3M5) += s5k3m5.o
+ obj-$(CONFIG_VIDEO_S5K5BAF) += s5k5baf.o
+ obj-$(CONFIG_VIDEO_S5K6A3) += s5k6a3.o
+ obj-$(CONFIG_VIDEO_S5KJN1) += s5kjn1.o
++obj-$(CONFIG_VIDEO_SA3103) += sa3103.o
+ obj-$(CONFIG_VIDEO_SAA6588) += saa6588.o
+ obj-$(CONFIG_VIDEO_SAA6752HS) += saa6752hs.o
+ obj-$(CONFIG_VIDEO_SAA7110) += saa7110.o
+diff --git a/drivers/media/i2c/sa3103.c b/drivers/media/i2c/sa3103.c
+new file mode 100644
+index 000000000000..0f0e534d6049
+--- /dev/null
++++ b/drivers/media/i2c/sa3103.c
+@@ -0,0 +1,296 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Copyright (c) 2025 Vasiliy Doylov <nekocwd@mainlining.org>
++
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <media/v4l2-async.h>
++#include <media/v4l2-cci.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-subdev.h>
++#include <media/v4l2-event.h>
++
++#define SA3103_NAME "sa3103"
++/* Actuator has 11 bit resolution */
++#define SA3103_MAX_FOCUS_POS (2048 - 1)
++#define SA3103_MIN_FOCUS_POS 0
++#define SA3103_FOCUS_STEPS 1
++#define SA3103_ENABLE_ADDR CCI_REG8(0x81)
++#define SA3103_DAC_ADDR CCI_REG16(0x82)
++
++static const char *const sa3103_supply_names[] = {
++	"vdd",
++	"vana",
++};
++
++struct sa3103 {
++	struct regulator_bulk_data supplies[ARRAY_SIZE(sa3103_supply_names)];
++	struct v4l2_ctrl_handler ctrls;
++	struct v4l2_subdev sd;
++	struct regmap *regmap;
++};
++
++static inline struct sa3103 *sd_to_sa3103(struct v4l2_subdev *subdev)
++{
++	return container_of(subdev, struct sa3103, sd);
++}
++
++static int sa3103_set_dac(struct sa3103 *sa3103, u16 val)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&sa3103->sd);
++	int ret;
++
++	ret = cci_write(sa3103->regmap, SA3103_ENABLE_ADDR, 1, NULL);
++	if (ret) {
++		dev_err(&client->dev, "failed to enable DAC: %d\n", ret);
++		return ret;
++	}
++
++	ret = cci_write(sa3103->regmap, SA3103_DAC_ADDR, val, NULL);
++	if (ret)
++		dev_err(&client->dev, "failed to set DAC: %d\n", ret);
++
++	return ret;
++}
++
++static int sa3103_power_on(struct sa3103 *sa3103) {
++	int ret;
++	ret = regulator_bulk_enable(ARRAY_SIZE(sa3103_supply_names),
++				    sa3103->supplies);
++	if(ret < 0)
++		return ret;
++
++	usleep_range(8000, 10000);
++	return 0;
++}
++
++static int sa3103_power_off(struct sa3103 *sa3103) {
++	regulator_bulk_disable(ARRAY_SIZE(sa3103_supply_names),
++				    sa3103->supplies);
++	return 0;
++}
++
++static int __maybe_unused sa3103_runtime_suspend(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct sa3103 *sa3103 = sd_to_sa3103(sd);
++
++	sa3103_power_off(sa3103);
++	return 0;
++}
++
++static int __maybe_unused sa3103_runtime_resume(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct sa3103 *sa3103 = sd_to_sa3103(sd);
++	int ret;
++
++	ret = sa3103_power_on(sa3103);
++	if (ret < 0) {
++		dev_err(dev, "failed to enable regulators\n");
++		return ret;
++	}
++
++	__v4l2_ctrl_handler_setup(&sa3103->ctrls);
++
++	return ret;
++}
++
++static int sa3103_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct sa3103 *sa3103 = container_of(ctrl->handler,
++					     struct sa3103, ctrls);
++
++	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
++		return sa3103_set_dac(sa3103, ctrl->val);
++
++	return 0;
++}
++
++static const struct v4l2_ctrl_ops sa3103_ctrl_ops = {
++	.s_ctrl = sa3103_set_ctrl,
++};
++
++static int sa3103_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	return pm_runtime_resume_and_get(sd->dev);
++}
++
++static int sa3103_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	pm_runtime_put_autosuspend(sd->dev);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_internal_ops sa3103_int_ops = {
++	.open = sa3103_open,
++	.close = sa3103_close,
++};
++
++static const struct v4l2_subdev_core_ops sa3103_core_ops = {
++	.log_status = v4l2_ctrl_subdev_log_status,
++};
++
++static const struct v4l2_subdev_ops sa3103_ops = {
++	.core = &sa3103_core_ops,
++};
++
++static int sa3103_init_controls(struct sa3103 *sa3103)
++{
++	struct v4l2_ctrl_handler *hdl = &sa3103->ctrls;
++	const struct v4l2_ctrl_ops *ops = &sa3103_ctrl_ops;
++
++	v4l2_ctrl_handler_init(hdl, 1);
++
++	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE,
++		          SA3103_MIN_FOCUS_POS,
++			  SA3103_MAX_FOCUS_POS,
++			  SA3103_FOCUS_STEPS, 0);
++
++	if (hdl->error)
++		return hdl->error;
++
++	sa3103->sd.ctrl_handler = hdl;
++
++	return 0;
++}
++
++static int sa3103_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct sa3103 *sa3103;
++	unsigned int i;
++	int ret;
++
++	sa3103 = devm_kzalloc(dev, sizeof(*sa3103), GFP_KERNEL);
++	if (!sa3103)
++		return -ENOMEM;
++
++	sa3103->regmap = devm_cci_regmap_init_i2c(client, 8);
++	if (IS_ERR(sa3103->regmap))
++		return dev_err_probe(dev, PTR_ERR(sa3103->regmap),
++				     "failed to initialize CCI\n");
++
++	/* Initialize subdev */
++	v4l2_i2c_subdev_init(&sa3103->sd, client, &sa3103_ops);
++
++	for (i = 0; i < ARRAY_SIZE(sa3103_supply_names); i++)
++		sa3103->supplies[i].supply = sa3103_supply_names[i];
++
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(sa3103_supply_names),
++				      sa3103->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get regulators\n");
++
++	ret = sa3103_power_on(sa3103);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to enable regulators\n");
++
++	/* Initialize controls */
++	ret = sa3103_init_controls(sa3103);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to init v4l2 controls\n");
++		goto err_power_off;
++	}
++
++	/* Initialize subdev */
++	sa3103->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	sa3103->sd.internal_ops = &sa3103_int_ops;
++
++	/* Initialize media entity pads */
++	ret = media_entity_pads_init(&sa3103->sd.entity, 0, NULL);
++	if (ret < 0) {
++		dev_err_probe(dev, ret, "failed to init media entity pads");
++		goto err_free_handler;
++	}
++
++	sa3103->sd.entity.function = MEDIA_ENT_F_LENS;
++
++	/*
++	 * Enable runtime PM. As the device has been powered manually, mark it
++	 * as active, and increase the usage count without resuming the device.
++	 */
++	pm_runtime_set_active(dev);
++	pm_runtime_get_noresume(dev);
++	pm_runtime_enable(dev);
++
++	ret = v4l2_async_register_subdev(&sa3103->sd);
++	if (ret < 0) {
++		dev_err_probe(dev, ret, "failed to register V4L2 subdev\n");
++		goto err_pm;
++	}
++
++
++	/*
++	 * Finally, enable autosuspend and decrease the usage count. The device
++	 * will get suspended after the autosuspend delay, turning the power
++	 * off.
++	 */
++	pm_runtime_set_autosuspend_delay(dev, 1000);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_put_autosuspend(dev);
++
++	return 0;
++
++err_pm:
++	pm_runtime_disable(dev);
++	pm_runtime_put_noidle(dev);
++	media_entity_cleanup(&sa3103->sd.entity);
++err_free_handler:
++	v4l2_ctrl_handler_free(&sa3103->ctrls);
++err_power_off:
++	sa3103_power_off(sa3103);
++	return ret;
++}
++
++static void sa3103_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct sa3103 *sa3103 = sd_to_sa3103(sd);
++	struct device *dev = &client->dev;
++
++	v4l2_async_unregister_subdev(&sa3103->sd);
++	v4l2_ctrl_handler_free(&sa3103->ctrls);
++	media_entity_cleanup(&sa3103->sd.entity);
++
++	/*
++	 * Disable runtime PM. In case runtime PM is disabled in the kernel,
++	 * make sure to turn power off manually.
++	 */
++	pm_runtime_disable(dev);
++	if (!pm_runtime_status_suspended(dev))
++		sa3103_power_off(sa3103);
++	pm_runtime_set_suspended(dev);
++}
++
++static const struct of_device_id sa3103_of_table[] = {
++	{ .compatible = "sa,sa3103" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, sa3103_of_table);
++
++static const struct dev_pm_ops sa3103_pm_ops = {
++	SET_RUNTIME_PM_OPS(sa3103_runtime_suspend,
++			   sa3103_runtime_resume, NULL)
++};
++
++static struct i2c_driver sa3103_i2c_driver = {
++	.driver = {
++		.name = SA3103_NAME,
++		.pm = &sa3103_pm_ops,
++		.of_match_table = sa3103_of_table,
++	},
++	.probe = sa3103_probe,
++	.remove = sa3103_remove,
++};
++module_i2c_driver(sa3103_i2c_driver);
++
++MODULE_AUTHOR("Vasiliy Doylov <nekocwd@mainlining.org>");
++MODULE_DESCRIPTION("SA3103 VCM driver");
++MODULE_LICENSE("GPL");

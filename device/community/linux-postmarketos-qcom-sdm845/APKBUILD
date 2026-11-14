@@ -4,12 +4,12 @@
 maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
-pkgver=7.1_rc1
-pkgrel=4
+pkgver=7.4_rc1
+pkgrel=7
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
-url="https://gitlab.com/sdm845-mainline/linux"
+url="https://codeberg.org/sdm845/linux"
 license="GPL-2.0-only"
 options="
 	!check
@@ -18,6 +18,7 @@ options="
 	pmb:cross-native
 	pmb:kconfigcheck-community
 	pmb:kconfigcheck-lockdown
+	pmb:kconfigcheck-rust
 "
 makedepends="
 	bison
@@ -33,19 +34,29 @@ makedepends="
 	perl
 	postmarketos-installkernel
 	python3
+	rust
+	rust-bindgen
+	rust-src
+	rustfmt
 	zstd
 "
 
-_tag="sdm845-7.1-rc1-r0"
+# Tag on the sdm845-next branch (commit 5f71fe8ec51e)
+_tag="sdm845-next-20261102-1"
 
 # Source
 source="
-	linux-$_tag.tar.gz::https://gitlab.com/sdm845-mainline/linux/-/archive/$_tag/linux-$_tag.tar.gz
+	linux-$_tag.tar.gz::https://codeberg.org/sdm845/linux/archive/$_tag.tar.gz
 	config-postmarketos-qcom-sdm845.aarch64
-	libbpf-Fix-UAF-in-strset__add_str.patch
-	enable-dynamic-ftrace.patch
+	deepsleep-0001-arm64-dts-qcom-sdm845-route-the-SPMI-arbiter-interrupt-through-the-PDC.patch
+	deepsleep-0002-interconnect-qcom-sdm845-drop-the-bootloaders-ALC-and-SH4-BCM-votes.patch
+	deepsleep-0003-soc-qcom-rpmh-keep-waiting-after-a-TX-done-timeout.patch
+	deepsleep-0005-scsi-ufs-drop-the-OPP-vote-in-ufshcd_suspend.patch
 "
-builddir="$srcdir/linux-$_tag"
+# deepsleep-*.patch: fix 18 of https://github.com/mojavemesa-lgtm/oneplus6t-pmos-fixes
+# (SoC deep sleep: bootloader BCM votes, PDC wake routing, rpmh, UFS OPP vote).
+# Needs fw_devlink.sync_state=timeout on the kernel command line (device package).
+builddir="$srcdir/linux"
 
 prepare() {
 	default_prepare
@@ -92,8 +103,10 @@ package() {
 }
 
 sha512sums="
-94da173aaf74dd33ef8ff9015e92759481cd0da5bd8a1e52c8664fd372d48a1155655001ad2e9d26557733c71ae8bc448e4ebdf1372b8f32159907a35f0306a9  linux-sdm845-7.1-rc1-r0.tar.gz
-0da9864ae972e81db443b58e990f62bb84bcd721f073c0b947725a7d7c1e630bde1395fa9108ce8264e6b88a6c92f3f52b551b0cd373e6bde54ea56a13a48e9b  config-postmarketos-qcom-sdm845.aarch64
-e2555390d48cbbdc32a7d3f0c27599ff88f2fe3e786d1d0086caaa5b092cc3edcb6e95e2fb07034edb3793f6dc954da0662c723202eb7e2c4956c99b50919b12  libbpf-Fix-UAF-in-strset__add_str.patch
-e8b595f3e076896dc38f249c8908d58e2e6a858eaa77fe1e680f27db0e76d3d74c0b5dfebb7a4c57d546fee0b0f6eb81a38b20dfd72f985c9d02f28d79a5eceb  enable-dynamic-ftrace.patch
+6b0ce45e33a7646bb067d44dd09d7058d510c595e226b9437b72c28284ef92140fa26791042a6842773597fa07d2176b47685be385208863dead04632de69257  linux-sdm845-next-20261102-1.tar.gz
+d7ac37e35566b5aaf8104daa93bb62bca2afc2c0f5d3e18a56d2427aa28c65900cded59bca072219f3af7d6cf706001ee555d7c335efac591a0f35f652a18b3e  config-postmarketos-qcom-sdm845.aarch64
+643d4bf5cbf9bfcf7db97fb179e89b93d1be05d34c8863cd6ad648ac99348ec2bd58f0085efee63bb06ad9d783a1844af269c93a146ae068dc5e27a2b0c2cbf9  deepsleep-0001-arm64-dts-qcom-sdm845-route-the-SPMI-arbiter-interrupt-through-the-PDC.patch
+e13e461e352428000325126ff55577e9183acc0af3ccd750b48e229b0de6b539d4ee43ef45a102b3c4e7127466bd0be4d47a3c791ae8ab4a850085220dd2ee4b  deepsleep-0002-interconnect-qcom-sdm845-drop-the-bootloaders-ALC-and-SH4-BCM-votes.patch
+b7c22c11b473836f103b6377a5f71ac4176bfe4fa70c374aae45396d99cc3c648ec28191095fafaadba1b0ea996e18ad88ab082fe2a88bcf343aa0c773235fcf  deepsleep-0003-soc-qcom-rpmh-keep-waiting-after-a-TX-done-timeout.patch
+7b96b9066500c891143a12e6421a1018c48cb8a4f03822ae83a3e5645930b57cca9630472f3d6b89f06835f4ff3e6844d5c3b37ec8b17e653b668a0db29c372e  deepsleep-0005-scsi-ufs-drop-the-OPP-vote-in-ufshcd_suspend.patch
 "
