@@ -7,10 +7,11 @@
 #   from your build tree:   sudo ./tee-unlock-selftest .
 #
 # Run it either:
-#   A) on the booted system, after freeing the supplicant's receiver:
-#        sudo rc-service qseecom-supplicant stop
-#        sudo ./tee-unlock-selftest /path/to/km-binaries
-#        sudo rc-service qseecom-supplicant start
+#   A) on the booted system, after freeing the supplicant's receiver (this
+#      script starts its own supplicant; /dev/teepriv0 takes only one):
+#        sudo systemctl stop qseecom-supplicant
+#        sudo tee-unlock-selftest
+#        sudo systemctl start qseecom-supplicant
 #   B) in the initramfs debug-shell (pmos.debug-shell), the real target.
 #
 # It brings up the stack the way the hook will and does a full wrap->unwrap

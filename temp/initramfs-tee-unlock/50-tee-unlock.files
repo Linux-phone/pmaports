@@ -1,10 +1,12 @@
 # Binaries + blobs the TEE-unlock hook needs inside the initramfs.
-# (mkinitfs copies these from the rootfs at build time; they must exist there.)
+# (mkinitfs copies these from the rootfs at build time.)
 /usr/bin/km-wrap
 /usr/bin/km-configure
 /usr/bin/qseecom-supplicant
-# The wrapped key (generated once on-device with `km-wrap wrap`), baked in:
-/usr/share/kmluks/kmluks.bin
-# Proprietary TAs keymaster depends on -- must be present in the rootfs /lib/firmware:
-/lib/firmware/keymaster64.mbn
+# Set up on-device after this package is installed, so optional: until they
+# exist the hook finds no TEE key and boot asks for the passphrase.
+# The wrapped key (generated once with `km-wrap wrap`), baked in:
+/usr/share/kmluks/kmluks.bin!optional
+# Proprietary keymaster TA, copied to /lib/firmware by the user:
+/lib/firmware/keymaster64.mbn!optional
 /usr/bin/tee-unlock-selftest
