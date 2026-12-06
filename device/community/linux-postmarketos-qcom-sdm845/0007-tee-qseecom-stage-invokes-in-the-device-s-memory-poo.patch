@@ -1,0 +1,82 @@
+From 7a4461e39652e5b70128780edafd4bfd6bcfb330 Mon Sep 17 00:00:00 2001
+From: Jules Mercier <jules@les-mercier.fr>
+Date: Sun, 6 Dec 2026 00:27:28 +0100
+Subject: [PATCH] tee: qseecom: stage invokes in the device's memory pool
+
+Every invoke created a TZ memory pool of its own for its staging buffer,
+sized to that one buffer, and freed it on return. Each such pool is a
+fresh physically contiguous allocation. The fingerprint application's
+IRQ command stages 320 KiB and is pumped at interrupt rate during a
+capture, so once memory is fragmented the invoke can fail with -ENOMEM
+in the middle of a capture.
+
+The device already has a pool for this: it is created at probe, grows on
+demand up to 32 MiB (twice the staging cap), and its sizing comment names
+this very buffer. Allocate the staging buffer from it. The memory has the
+same properties the staging copy exists for: kernel-only, never mapped
+to user space, below the coherent DMA mask set for older QSEE.
+
+Signed-off-by: Jules Mercier <jules@les-mercier.fr>
+---
+ drivers/tee/qseecom/core.c | 29 +++++++++++------------------
+ 1 file changed, 11 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/tee/qseecom/core.c b/drivers/tee/qseecom/core.c
+index 44a7bc5b5..235dc17d6 100644
+--- a/drivers/tee/qseecom/core.c
++++ b/drivers/tee/qseecom/core.c
+@@ -855,11 +855,7 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
+ 	}
+ 
+ 	{
+-		struct qcom_tzmem_pool_config bc = {
+-			.policy = QCOM_TZMEM_POLICY_STATIC,
+-		};
+-		struct qcom_tzmem_pool *bp;
+-		size_t need, off;
++		size_t need, blen, off;
+ 		void *b;
+ 		unsigned int k;
+ 
+@@ -883,20 +879,18 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
+ 		if (need < req_size || need > QSEECOM_TEE_MAX_XFER)
+ 			return -EINVAL;
+ 
+-		bc.initial_size = PAGE_ALIGN(need) + PAGE_SIZE;
+-		bc.max_size = bc.initial_size;
+-
+-		bp = qcom_tzmem_pool_new(&bc);
+-		if (IS_ERR(bp))
+-			return PTR_ERR(bp);
+-
+-		b = qcom_tzmem_alloc(bp, bc.initial_size, GFP_KERNEL);
+-		if (!b) {
+-			qcom_tzmem_pool_free(bp);
++		/*
++		 * From the device's pool rather than a pool of its own: the
++		 * IRQ command alone stages 320 KiB, at interrupt rate, and a
++		 * pool per invoke is a fresh physically contiguous allocation
++		 * each time, failing mid-capture once memory is fragmented.
++		 */
++		blen = PAGE_ALIGN(need) + PAGE_SIZE;
++		b = qcom_tzmem_alloc(ctxdata->qtee->mempool, blen, GFP_KERNEL);
++		if (!b)
+ 			return -ENOMEM;
+-		}
+ 
+-		memset(b, 0, bc.initial_size);
++		memset(b, 0, blen);
+ 		memcpy(b, req, req_size);
+ 
+ 		/* Copy each patched buffer in and repoint the request at it. */
+@@ -971,7 +965,6 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
+ 
+ out_free:
+ 		qcom_tzmem_free(b);
+-		qcom_tzmem_pool_free(bp);
+ 
+ 		if (ret)
+ 			return ret;
+-- 
+2.56.1
+

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Fingerprint sensor light
+Comment=Lights the in-display fingerprint sensor while a finger is wanted
+Exec=/usr/bin/fingerprint-spot
+NoDisplay=true
+X-KDE-autostart-phase=1

@@ -1,0 +1,40 @@
+# Maintainer: Jules Mercier <jules@les-mercier.fr>
+pkgname=fingerprint-spot
+pkgver=0.1
+pkgrel=5
+pkgdesc="Lights an optical in-display fingerprint sensor for fprintd, above the Plasma lock screen too"
+url="https://github.com/alien-everywhere"
+arch="aarch64"
+license="GPL-2.0-or-later"
+depends="fprintd"
+makedepends="
+	cmake
+	layer-shell-qt-dev
+	plasma-wayland-protocols
+	qt6-qtbase-dev
+	qt6-qtwayland-dev
+	samurai
+	"
+options="!check" # no test suite
+source="
+	CMakeLists.txt
+	main.cpp
+	fingerprint-spot.desktop
+	"
+builddir="$srcdir"
+
+build() {
+	cmake -B build -G Ninja \
+		-DCMAKE_BUILD_TYPE=None \
+		-DCMAKE_INSTALL_PREFIX=/usr
+	cmake --build build
+}
+
+package() {
+	DESTDIR="$pkgdir" cmake --install build
+}
+sha512sums="
+0de353b04a3b23be172f3cf55fd03f0818c5b01e4cbf8816c93396a7c19210d932c9f18e45d8cac1d3385d79d681dc6160c1aee88720bb1acd3223fa7395e8a9  CMakeLists.txt
+18c5a4469010c666dd99496f8ce52b20188b6805b1286519564f19ac4a6d741a39640e8b7ac10c72d91d502842849c538c1ed0aac50d97b8ed68b825e9793b68  main.cpp
+11496446d443e9f7c5123fb8240f3d122b3a465be1acab7266afc86a720ed50233c72feab9ba80b1c6f3fa774ff1160d9379d036f980501b8ff4971942c6093d  fingerprint-spot.desktop
+"

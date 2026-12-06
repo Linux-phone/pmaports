@@ -1,0 +1,57 @@
+# Maintainer: Jules Mercier <jules@les-mercier.fr>
+# Alpine's libfprint, built from Henry Hiles' fork (libfprint 1.94.100 plus the
+# goodixqsee driver for the OnePlus 6T's in-display sensor)
+pkgname=libfprint
+_commit=f60553165509954aa4f006f15d54b6c08ae96049
+pkgver=1.94.100_git20261204
+pkgrel=0
+pkgdesc="Library for fingerprint readers (with the goodixqsee driver)"
+url="https://gitlab.freedesktop.org/Henry-Hiles/libfprint/-/tree/goodixqsee"
+arch="aarch64"
+license="LGPL-2.1-or-later"
+makedepends="
+	eudev-dev
+	glib-dev
+	gobject-introspection-dev
+	libgudev-dev
+	libgusb-dev
+	linux-headers
+	meson
+	openssl-dev
+	pixman-dev
+	"
+options="!check" # the tests need umockdev, and would run under qemu
+subpackages="$pkgname-dev $pkgname-udev"
+source="libfprint-$_commit.tar.gz::https://gitlab.freedesktop.org/Henry-Hiles/libfprint/-/archive/$_commit/libfprint-$_commit.tar.gz
+	hack-generate-rules-instead-of-hwdb.patch
+	fprintd-goodixqsee.conf
+	"
+builddir="$srcdir/libfprint-$_commit"
+
+build() {
+	abuild-meson \
+		-Dgtk-examples=false \
+		-Ddoc=false \
+		-Dudev_hwdb=disabled \
+		-Dudev_rules=enabled \
+		-Dinstalled-tests=false \
+		output
+	meson compile -C output
+
+	# See comment in hack-generate-rules-instead-of-hwdb.patch.
+	HACK_GEN_RULES=1 ./output/libfprint/fprint-list-udev-hwdb > 60-fprint-autosuspend.rules
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install -C output --no-rebuild
+
+	install -Dm644 60-fprint-autosuspend.rules -t "$pkgdir"/usr/lib/udev/rules.d/
+	install -Dm644 "$srcdir"/fprintd-goodixqsee.conf \
+		"$pkgdir"/usr/lib/systemd/system/fprintd.service.d/goodixqsee.conf
+}
+
+sha512sums="
+263a5c2c9d31aa562feb151553933613124b415777ba5b9c223b154c26ded9d6f50a79f722edc685cbdc67266994a709d19c59cdb3f5f512b5d3ca05d74fe3e6  libfprint-f60553165509954aa4f006f15d54b6c08ae96049.tar.gz
+5997cb0e3bfc0f625a0803d2d59fa55ce34baf7aee7c4fb3d82c74ea680d916a4e1294bbaf97a4567053672f1115d51f2a8b887927af063e2750e6a0e40d8d64  hack-generate-rules-instead-of-hwdb.patch
+8d893f1859dc885cbd7da737863d56c7383d72a2c7cdf530a36708074a9bbbf2a70d004b220e29722fd6ba1150a7035b48497ceffd7b6e552e9f0c93a59d6838  fprintd-goodixqsee.conf
+"

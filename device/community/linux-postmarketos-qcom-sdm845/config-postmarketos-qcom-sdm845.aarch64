@@ -3255,6 +3255,7 @@ CONFIG_INPUT_MAX77693_HAPTIC=m
 CONFIG_INPUT_TPS65219_PWRBUTTON=m
 CONFIG_INPUT_TPS6594_PWRBUTTON=m
 CONFIG_INPUT_UINPUT=y
+CONFIG_INPUT_GOODIX_FP_SPI=m
 # CONFIG_INPUT_PCF8574 is not set
 CONFIG_INPUT_PWM_BEEPER=m
 CONFIG_INPUT_PWM_VIBRA=m
@@ -8628,6 +8629,7 @@ CONFIG_OPTEE=y
 # CONFIG_OPTEE_INSECURE_LOAD_IMAGE is not set
 CONFIG_OPTEE_STATIC_PROTMEM_POOL=y
 CONFIG_QCOMTEE=m
+CONFIG_TEE_QSEECOM=m
 CONFIG_MULTIPLEXER=y
 # CONFIG_MUX_CORE is not set
 
@@ -9666,7 +9668,7 @@ CONFIG_SCHED_INFO=y
 # Workaround: with SCHEDSTATS=n, sched_statistics is an empty ____cacheline_aligned
 # struct and bindgen drops its alignment, shifting the Rust view of task_struct
 # by 48 bytes (mm at 1232 instead of 1280) and breaking the Rust binder driver.
-CONFIG_SCHEDSTATS=y
+# CONFIG_SCHEDSTATS is not set
 # end of Scheduler Debugging
 
 # CONFIG_DEBUG_PREEMPT is not set
