@@ -1,0 +1,301 @@
+From ab970a6f025805e7ec1f7f4db9cc19de6a092ab4 Mon Sep 17 00:00:00 2001
+From: Jules Mercier <jules@les-mercier.fr>
+Date: Sun, 6 Dec 2026 12:40:00 +0100
+Subject: [PATCH] tee: qseecom: add a load-service-image command for cmnlib
+
+QSEE's keymaster, and any 32-bit trusted application, do their real
+cryptography inside the shared cmnlib library rather than on their own.
+On a OnePlus 6T the boot chain leaves keymaster64 resident but does not
+load cmnlib64, so generate_key and attest_key fail in the secure world
+with -49 (a backend/HW crypto failure): there is no shared library for
+keymaster to call into.
+
+cmnlib is not an application and is not loaded with APP_START. It has its
+own TZ command, load-service-image (QSEE_OS/APP_MGR function 7), which
+takes the same contiguous image and the same {mdt_len, img_len, phys}
+arguments as APP_START but returns no application id, because nothing
+holds a session on a shared library.
+
+Add qcom_scm_qseecom_load_service_image() next to the app-load helper,
+and reach it from the TEE driver through a write-only "load_service"
+sysfs attribute: writing e.g. "cmnlib64" fetches cmnlib64.mdt/.mbn from
+the firmware path and loads it. As with application loading, the image
+comes only from firmware the kernel fetches, never from the writer, and
+the staging is identical.
+
+This is deliberately an explicit, out-of-band trigger rather than an
+automatic probe-time load: it is the experiment that decides whether the
+QSEECOM-TEE path can reach hardware crypto at all, and it must run after
+the root filesystem that holds the firmware is up.
+
+Signed-off-by: Jules Mercier <jules@les-mercier.fr>
+---
+ drivers/firmware/qcom/qcom_scm.c       |  57 ++++++++++
+ drivers/tee/qseecom/core.c             | 144 +++++++++++++++++++++++++
+ include/linux/firmware/qcom/qcom_scm.h |   8 ++
+ 3 files changed, 209 insertions(+)
+
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index aeba7f03a..a529a614b 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -126,6 +126,7 @@ enum qcom_scm_qseecom_tz_cmd_app {
+ 	QSEECOM_TZ_CMD_APP_SEND			= 1,
+ 	QSEECOM_TZ_CMD_APP_SHUTDOWN		= 2,
+ 	QSEECOM_TZ_CMD_APP_LOOKUP		= 3,
++	QSEECOM_TZ_CMD_APP_LOAD_SERVICES	= 7,
+ };
+ 
+ enum qcom_scm_qseecom_tz_cmd_listener {
+@@ -2516,6 +2517,62 @@ int qcom_scm_qseecom_app_load(void *img, size_t mdt_len, size_t img_len,
+ }
+ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_load);
+ 
++/**
++ * qcom_scm_qseecom_load_service_image() - Load a QSEE shared service image.
++ * @img:      Image buffer (must be TZ memory).
++ * @mdt_len:  Length of the .mdt metadata at the start of @img, or zero for a
++ *            single-file image.
++ * @img_len:  Total length of the image.
++ *
++ * Hands a signed service image (cmnlib/cmnlib64) to QTEE for authentication
++ * and loading. The image layout and staging are the same as
++ * qcom_scm_qseecom_app_load(), but this is the load-service-image command: the
++ * image is a shared library every trusted application links against rather
++ * than an application, so TZ returns no application id and nothing has to
++ * remember it. A 32-bit application, and keymaster's real crypto, will not run
++ * until cmnlib64 has been loaded this way at least once per boot.
++ *
++ * Return: Zero on success, nonzero on failure.
++ */
++int qcom_scm_qseecom_load_service_image(void *img, size_t mdt_len,
++					size_t img_len)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	struct qcom_scm_desc desc = {};
++	phys_addr_t img_phys;
++	int status;
++
++	if (!img || !img_len || mdt_len > img_len)
++		return -EINVAL;
++
++	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
++	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
++	desc.cmd = QSEECOM_TZ_CMD_APP_LOAD_SERVICES;
++	/* Same three plain-value arguments as APP_START. */
++	desc.arginfo = QCOM_SCM_ARGS(3);
++	desc.args[0] = mdt_len;
++	desc.args[1] = img_len;
++	img_phys = qcom_tzmem_to_phys(img);
++	if (!img_phys)
++		return -EINVAL;
++
++	desc.args[2] = img_phys;
++
++	status = qcom_scm_qseecom_call(&desc, &res);
++	if (status)
++		return status;
++
++	if (res.result != QSEECOM_RESULT_SUCCESS) {
++		dev_dbg(__scm->dev,
++			"qseecom: service image load rejected: result %llu, type %llu, data %llu\n",
++			res.result, res.resp_type, res.data);
++		return -EIO;
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_load_service_image);
++
+ /**
+  * qcom_scm_qseecom_app_shutdown() - Unload a QSEE application.
+  * @app_id: The ID of the application to unload.
+diff --git a/drivers/tee/qseecom/core.c b/drivers/tee/qseecom/core.c
+index 235dc17d6..c63b597dc 100644
+--- a/drivers/tee/qseecom/core.c
++++ b/drivers/tee/qseecom/core.c
+@@ -1922,11 +1922,155 @@ static void qseecom_tee_remove(struct platform_device *pdev)
+ 	}
+ }
+ 
++/*
++ * Load a shared service image (cmnlib/cmnlib64) the kernel fetches itself.
++ *
++ * A 32-bit trusted application -- and keymaster's real crypto, which runs in
++ * cmnlib -- needs the cmnlib shared library loaded into TZ first, with the
++ * load-service-image command rather than APP_START. The firmware search and
++ * staging are identical to loading an application (see
++ * qseecom_tee_supp_load_app()); only the SCM command differs, and a service
++ * image has no application id or session, so nothing is remembered here.
++ *
++ * Experimental, and deliberately isolated: reached only through the write-only
++ * "load_service" sysfs attribute, to test whether loading cmnlib64 unblocks
++ * hardware crypto in keymaster. As with application loading, the image comes
++ * from firmware the kernel fetches, never from the writer.
++ */
++static int qseecom_tee_load_service_image(struct qseecom_tee *qtee,
++					  const char *name)
++{
++	struct qcom_tzmem_pool_config pool_config = {
++		.policy = QCOM_TZMEM_POLICY_STATIC,
++	};
++	char fw_name[QSEECOM_TEE_MAX_APP_NAME + sizeof(".mdt")];
++	size_t img_len, mdt_len, stage_len;
++	phys_addr_t stage_phys, img_phys;
++	const struct firmware *fw;
++	struct qcom_tzmem_pool *pool;
++	void *stage, *aligned;
++	bool split;
++	ssize_t len;
++	int ret;
++
++	snprintf(fw_name, sizeof(fw_name), "%s.mdt", name);
++	ret = firmware_request_nowarn(&fw, fw_name, qtee->dev);
++	split = !ret;
++	if (ret == -ENOENT) {
++		snprintf(fw_name, sizeof(fw_name), "%s.mbn", name);
++		ret = request_firmware(&fw, fw_name, qtee->dev);
++	}
++	if (ret)
++		return ret;
++
++	if (split) {
++		len = qcom_mdt_get_image_size(fw);
++		if (len < 0) {
++			ret = len;
++			goto out_release;
++		}
++		mdt_len = fw->size;
++	} else {
++		len = fw->size;
++		mdt_len = 0;
++	}
++
++	if (len > QSEECOM_TEE_MAX_IMAGE) {
++		ret = -EFBIG;
++		goto out_release;
++	}
++
++	img_len = len;
++
++	stage_len = PAGE_ALIGN(img_len) + QSEECOM_TEE_IMAGE_ALIGN;
++	pool_config.initial_size = stage_len;
++	pool_config.max_size = stage_len;
++
++	pool = qcom_tzmem_pool_new(&pool_config);
++	if (IS_ERR(pool)) {
++		ret = PTR_ERR(pool);
++		goto out_release;
++	}
++
++	stage = qcom_tzmem_alloc(pool, stage_len, GFP_KERNEL);
++	if (!stage) {
++		qcom_tzmem_pool_free(pool);
++		ret = -ENOMEM;
++		goto out_release;
++	}
++
++	/* The area is physically contiguous, so an offset applies to both. */
++	stage_phys = qcom_tzmem_to_phys(stage);
++	img_phys = ALIGN(stage_phys, QSEECOM_TEE_IMAGE_ALIGN);
++	aligned = stage + (img_phys - stage_phys);
++
++	if (split) {
++		len = qcom_mdt_read_image(qtee->dev, fw, fw_name, aligned,
++					  img_len);
++	} else {
++		memcpy(aligned, fw->data, img_len);
++		len = img_len;
++	}
++
++	if (len < 0)
++		ret = len;
++	else
++		ret = qcom_scm_qseecom_load_service_image(aligned, mdt_len,
++							  img_len);
++
++	qcom_tzmem_free(stage);
++	qcom_tzmem_pool_free(pool);
++out_release:
++	release_firmware(fw);
++
++	if (ret)
++		dev_warn(qtee->dev, "failed to load service image '%s': %d\n",
++			 name, ret);
++	else
++		dev_info(qtee->dev, "loaded service image '%s'\n", name);
++
++	return ret;
++}
++
++static ssize_t load_service_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	struct qseecom_tee *qtee = dev_get_drvdata(dev);
++	char name[QSEECOM_TEE_MAX_APP_NAME];
++	size_t n;
++	int ret;
++
++	/* One name, trailing newline stripped; it becomes a firmware path. */
++	n = strcspn(buf, "\n");
++	if (!n || n >= sizeof(name))
++		return -EINVAL;
++	memcpy(name, buf, n);
++	name[n] = '\0';
++
++	if (strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, ".."))
++		return -EINVAL;
++
++	ret = qseecom_tee_load_service_image(qtee, name);
++	if (ret)
++		return ret;
++
++	return count;
++}
++static DEVICE_ATTR_WO(load_service);
++
++static struct attribute *qseecom_tee_attrs[] = {
++	&dev_attr_load_service.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(qseecom_tee);
++
+ static struct platform_driver qseecom_tee_driver = {
+ 	.probe = qseecom_tee_probe,
+ 	.remove = qseecom_tee_remove,
+ 	.driver = {
+ 		.name = "qcom_qseecom_tee",
++		.dev_groups = qseecom_tee_groups,
+ 	},
+ };
+ module_platform_driver(qseecom_tee_driver);
+diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+index 57328cc79..df883469f 100644
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -193,6 +193,8 @@ int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id);
+ int qcom_scm_qseecom_app_load(void *img, size_t mdt_len, size_t img_len,
+ 			      u32 *app_id);
+ int qcom_scm_qseecom_app_shutdown(u32 app_id);
++int qcom_scm_qseecom_load_service_image(void *img, size_t mdt_len,
++					size_t img_len);
+ int qcom_scm_qseecom_listener_register(struct qcom_scm_qseecom_listener *listener);
+ int qcom_scm_qseecom_listener_unregister(struct qcom_scm_qseecom_listener *listener);
+ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
+@@ -216,6 +218,12 @@ static inline int qcom_scm_qseecom_app_shutdown(u32 app_id)
+ 	return -EINVAL;
+ }
+ 
++static inline int qcom_scm_qseecom_load_service_image(void *img, size_t mdt_len,
++						      size_t img_len)
++{
++	return -EINVAL;
++}
++
+ static inline int qcom_scm_qseecom_app_send(u32 app_id,
+ 					    void *req, size_t req_size,
+ 					    void *rsp, size_t rsp_size)
+-- 
+2.56.1
+

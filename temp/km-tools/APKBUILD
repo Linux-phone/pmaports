@@ -1,0 +1,31 @@
+# Maintainer: Jules Mercier <jules@les-mercier.fr>
+pkgname=km-tools
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="keymaster64 TEE tools: wrap/unwrap a LUKS key, configure, load-app (SDM845)"
+url="https://codeberg.org/LinuxPhone/linux-phone-patches"
+arch="aarch64"  # plain C, but only useful where the keymaster64 TA exists
+license="GPL-2.0-or-later"
+makedepends="linux-headers"  # linux/tee.h
+options="!check"  # no test suite (validate on-device with tee-unlock-selftest)
+# shortcut: sources are copies of ../../dev/*.c (abuild needs them in-tree);
+# re-copy if you edit the originals in dev/.
+source="km-wrap.c km-configure-test.c km-load-app.c"
+builddir="$srcdir"
+
+build() {
+	# km-configure-test.c installs as km-configure (the name the hook calls)
+	for pair in km-wrap:km-wrap km-configure-test:km-configure km-load-app:km-load-app; do
+		${CC:-cc} $CFLAGS -Wall -o "${pair#*:}" "${pair%:*}.c" $LDFLAGS
+	done
+}
+
+package() {
+	install -Dm755 km-wrap km-configure km-load-app -t "$pkgdir"/usr/bin
+}
+
+sha512sums="
+7c26b00406ef5db4743b158effa403d2634aa076f3ff2f96af7b09c86896bc7b6958f81cf5a3640ba857ae815f981fce454c1010ec99059bfd4c504a388c894a  km-wrap.c
+2899619527e475ee48f5a5c23a81ee3d252a036c9b8cc2d601bbad756889a20c8090cb86708ff2cbbf80178b41b15d8119ac86c89856aa428d2bcb0c7ebd26b2  km-configure-test.c
+0742fd3d4e76eb2ee4e1707ec16e448a54ff53e5c83ef21517fbcebb76b6c486f3cd288a5f523b6c80c49bdc5023895792cc94d195298d55bb753243cba07896  km-load-app.c
+"

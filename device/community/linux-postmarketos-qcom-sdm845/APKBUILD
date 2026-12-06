@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.4_rc1
-pkgrel=11
+pkgrel=17
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -41,6 +41,7 @@ makedepends="
 	zstd
 "
 
+# TEST: only the wrobelda driver (0003), no 0004-0011 -- backup in alien-everywhere/dev/APKBUILD.kernel-full-r16.bak
 # Tag on the sdm845-next branch (commit 5f71fe8ec51e)
 _tag="sdm845-next-20261102-1"
 
@@ -54,10 +55,6 @@ source="
 	deepsleep-0005-scsi-ufs-drop-the-OPP-vote-in-ufshcd_suspend.patch
 	0002-rust-bindgen-preserve-sched_statistics-alignment.patch
 	0003-tee-add-qualcomm-qseecom-tee-driver.patch
-	0004-tee-qseecom-let-the-freezer-through-a-listener-wait.patch
-	0005-input-add-goodix-fp-spi-driver.patch
-	0006-arm64-dts-qcom-sdm845-oneplus-fajita-describe-the-fingerprint-sensor.patch
-	0007-tee-qseecom-stage-invokes-in-the-device-s-memory-poo.patch
 "
 # deepsleep-*.patch: fix 18 of https://github.com/mojavemesa-lgtm/oneplus6t-pmos-fixes
 # (SoC deep sleep: bootloader BCM votes, PDC wake routing, rpmh, UFS OPP vote).
@@ -117,8 +114,4 @@ b7c22c11b473836f103b6377a5f71ac4176bfe4fa70c374aae45396d99cc3c648ec28191095fafaa
 7b96b9066500c891143a12e6421a1018c48cb8a4f03822ae83a3e5645930b57cca9630472f3d6b89f06835f4ff3e6844d5c3b37ec8b17e653b668a0db29c372e  deepsleep-0005-scsi-ufs-drop-the-OPP-vote-in-ufshcd_suspend.patch
 5ae3af2709bc067365853a8322a89c0bbdb074cb9251b0389dd0609d5423c59bebd0d8f4f1a4108d7cd40c6f6d3920e9e3006cafc60094ad742c2cfc696bbb50  0002-rust-bindgen-preserve-sched_statistics-alignment.patch
 d5585f8eab7dad2a07a8f0c3478cf54c9eea3055506d30a65bfb38727baa096ad8ae033c0b5e601e4d387d1b399fb5bbb77f06af8c63a24c406b2f9ea66845d1  0003-tee-add-qualcomm-qseecom-tee-driver.patch
-7068a5f48766c39d374e3a1b66cf62903f168c808851f2bac8b668eb7353023ad146f127eeb1690cfe4ced1450d66981a0d46ace88287b4a2d82257d7d19bcbc  0004-tee-qseecom-let-the-freezer-through-a-listener-wait.patch
-8f0b25f3ec0bef73d016b03f45744a9cd30a5185dc9a576871a413eef2586c55f29d3401a1ab1567639c95161bfeb553b249a534a7783ddb7931d8fdeacd4885  0005-input-add-goodix-fp-spi-driver.patch
-2fea30f84d589cc74417a4ebb747dd21e19cf29f69f2a972b3b160532124efc47ba61af527075457baab1da69bc541125dfd8a004c2e4c8e86e9dc1737cdeeb9  0006-arm64-dts-qcom-sdm845-oneplus-fajita-describe-the-fingerprint-sensor.patch
-6d309147f43da2c24c6b7e93528691c14c742f5a5110d90e0b14e07ee07b3b39439d4727cea157c61b64eb3ae66e884fa53d71e556ab1fce93831a1251808bed  0007-tee-qseecom-stage-invokes-in-the-device-s-memory-poo.patch
 "

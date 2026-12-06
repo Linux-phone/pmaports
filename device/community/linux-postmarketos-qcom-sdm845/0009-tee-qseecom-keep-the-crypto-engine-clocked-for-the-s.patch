@@ -1,0 +1,132 @@
+From 51efdf2c628b397b094797b2c79c36abc4bf0af3 Mon Sep 17 00:00:00 2001
+From: Jules Mercier <jules@les-mercier.fr>
+Date: Sun, 6 Dec 2026 13:10:00 +0100
+Subject: [PATCH] tee: qseecom: keep the crypto engine clocked for the secure
+ world
+
+keymaster's generate_key and attest_key run their real cryptography on
+the Qualcomm crypto engine (CE), but on a OnePlus 6T they fail inside TZ
+with -49 (a secure-hardware error) even once cmnlib64 is loaded. The CE's
+clocks (GCC_CE1_AHB/AXI and the RPMH CE clock) live in the HLOS-owned
+clock controller, and nothing in mainline turns them on: clk_summary
+shows them at enable_count 0, and no driver is bound to crypto@1dfa000.
+The secure world cannot clock the engine itself, so its crypto fails.
+
+The obvious candidate, the CE driver (qce), is marked BROKEN on QCOM
+exactly because it races the secure world for the same engine: binding it
+would let Linux drive the CE registers concurrently with TZ. That is not
+wanted here -- the CE must stay TZ's -- so only its clocks are taken, from
+the crypto node that already describes them, and held enabled for the
+driver's lifetime. The CE registers are never touched.
+
+This is enough to let keymaster reach the engine. It is unconditional for
+now; gating the clocks around the invokes that actually reach crypto is a
+later refinement for idle draw.
+
+Signed-off-by: Jules Mercier <jules@les-mercier.fr>
+---
+ drivers/tee/qseecom/core.c | 68 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 68 insertions(+)
+
+diff --git a/drivers/tee/qseecom/core.c b/drivers/tee/qseecom/core.c
+index c63b597dc..5d269e725 100644
+--- a/drivers/tee/qseecom/core.c
++++ b/drivers/tee/qseecom/core.c
+@@ -28,12 +28,14 @@
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
+ #include <linux/capability.h>
++#include <linux/clk.h>
+ #include <linux/cleanup.h>
+ #include <linux/errno.h>
+ #include <linux/firmware.h>
+ #include <linux/list.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/sched.h>
+ #include <linux/sizes.h>
+@@ -1826,6 +1828,70 @@ static const struct tee_desc qseecom_tee_supp_desc = {
+ 	.flags = TEE_DESC_PRIVILEGED,
+ };
+ 
++static void qseecom_tee_ce_put(void *data)
++{
++	struct clk *clk = data;
++
++	clk_disable_unprepare(clk);
++	clk_put(clk);
++}
++
++/*
++ * Power the crypto engine (CE) for the secure world.
++ *
++ * keymaster and other trusted applications run their real cryptography on the
++ * CE, but the CE's clocks live in the HLOS-owned clock controller, so the
++ * secure world cannot turn them on itself: without the HLOS enabling them,
++ * generate_key fails inside TZ with a secure-hardware error (-49) because the
++ * engine is unclocked. Mainline's CE driver (qce) is marked BROKEN on QCOM
++ * precisely because it races the secure world for the same engine, so binding
++ * it is the wrong answer -- the CE registers must stay untouched. All that is
++ * needed is to keep its clocks running so TZ can use it.
++ *
++ * The clocks are described on the crypto node; take them from there and hold
++ * them for the driver's lifetime. Best-effort: a device without a CE, or a
++ * clock that cannot be taken, just means no hardware crypto, not a dead driver.
++ *
++ * shortcut: CE clocks held on for the driver's lifetime; gate them around the
++ * invokes that reach crypto if idle draw matters.
++ */
++static void qseecom_tee_enable_ce(struct qseecom_tee *qtee)
++{
++	static const char * const names[] = { "iface", "bus", "core" };
++	struct device_node *np;
++	int i;
++
++	np = of_find_compatible_node(NULL, NULL, "qcom,crypto-v5.4");
++	if (!np)
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(names); i++) {
++		struct clk *clk = of_clk_get_by_name(np, names[i]);
++		int ret;
++
++		if (IS_ERR(clk)) {
++			dev_warn(qtee->dev, "crypto engine clock '%s': %ld\n",
++				 names[i], PTR_ERR(clk));
++			continue;
++		}
++
++		ret = clk_prepare_enable(clk);
++		if (ret) {
++			dev_warn(qtee->dev,
++				 "crypto engine clock '%s' enable: %d\n",
++				 names[i], ret);
++			clk_put(clk);
++			continue;
++		}
++
++		if (devm_add_action_or_reset(qtee->dev, qseecom_tee_ce_put, clk))
++			break;
++	}
++
++	of_node_put(np);
++	dev_info(qtee->dev, "crypto engine clocks enabled for the secure world\n");
++}
++
+ static int qseecom_tee_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_tzmem_pool_config pool_config = {
+@@ -1859,6 +1925,8 @@ static int qseecom_tee_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, PTR_ERR(qtee->mempool),
+ 				     "failed to create TZ memory pool\n");
+ 
++	qseecom_tee_enable_ce(qtee);
++
+ 	qtee->pool = qseecom_tee_pool_new();
+ 	if (IS_ERR(qtee->pool))
+ 		return dev_err_probe(dev, PTR_ERR(qtee->pool),
+-- 
+2.56.1
+

@@ -1,0 +1,44 @@
+# Maintainer: Jules Mercier <jules@les-mercier.fr>
+pkgname=initramfs-tee-unlock
+pkgver=0.1.0
+pkgrel=2
+pkgdesc="Unlock the LUKS root at boot with a key unwrapped by the device TEE (keymaster64)"
+url="https://wiki.postmarketos.org/wiki/OnePlus_6T_(oneplus-fajita)"
+arch="aarch64"
+license="GPL-2.0-or-later"
+# km-tools provides km-wrap/km-configure; qseecom-supplicant has the time listener.
+depends="postmarketos-mkinitfs cryptsetup km-tools qseecom-supplicant"
+source="
+	50-tee-unlock.sh
+	50-tee-unlock.files
+	50-tee-unlock.modules
+	95-tee-unlock-cleanup.sh
+	tee-unlock-selftest.sh
+	60-tee-unlock.conf
+	"
+options="!check"
+
+package() {
+	install -Dm755 "$srcdir"/50-tee-unlock.sh \
+		"$pkgdir"/usr/share/mkinitfs/hooks/50-tee-unlock.sh
+	install -Dm644 "$srcdir"/50-tee-unlock.files \
+		"$pkgdir"/usr/share/mkinitfs/files/50-tee-unlock.files
+	install -Dm644 "$srcdir"/50-tee-unlock.modules \
+		"$pkgdir"/usr/share/mkinitfs/modules/50-tee-unlock.modules
+	install -Dm755 "$srcdir"/tee-unlock-selftest.sh \
+		"$pkgdir"/usr/bin/tee-unlock-selftest
+	install -Dm755 "$srcdir"/95-tee-unlock-cleanup.sh \
+		"$pkgdir"/usr/share/mkinitfs/hooks-cleanup/95-tee-unlock-cleanup.sh
+	# cryptkey= drop-in, read by generate-kernel-cmdline at boot-deploy time.
+	install -Dm644 "$srcdir"/60-tee-unlock.conf \
+		"$pkgdir"/usr/lib/kernel-cmdline.d/60-tee-unlock.conf
+}
+
+sha512sums="
+48febab4d458daf1e9859febf49c2b5728b91da8cc79a6792014b6ee2d06702a6e4a0f2a2dc7a555855a5de0797358e2e72c8826442cf621618996737a8f9ba2  50-tee-unlock.sh
+083209b6bb842cd9d5142923b0886f3195401a50a29f4a92b46b673cec67401af215a2e64b3e2ac0c68c958d771d0fdc8628020c56f5bcccf05dd0e63e530240  50-tee-unlock.files
+886521387dd3f21f9b4f98c84294b8a73da2c0a4dbb5af39509f389a046c7d7f1f3d876898e3e6bc9f5909d812b1e370f06b68ed6dc2011747cda62d8ce578bc  50-tee-unlock.modules
+e0b38103c332cd73ca4fb88eb7838ed36dfeaf57bce2f047cbaf7f9fabcb4e909f5538f3a27ea619934c818b4d89f4354fea3dbed282eb920cd35bdfb71f27bc  95-tee-unlock-cleanup.sh
+1bbc337e37322ba41f296c5890cfc49faea4f2d43fd7d46abcc6d46366e6031662029f9484f0c4873d3a7674be755a1c6e562fc6c620c83b1930de5fc498f334  tee-unlock-selftest.sh
+26a89b1cec68641b140870edadc41f0cebfa14f3d0276dacc2f63b3a886f7b783736b8116f25790fc8f846b95c82b01e9fb71c440f34534fc67a8817f14c860f  60-tee-unlock.conf
+"

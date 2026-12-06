@@ -1,0 +1,220 @@
+From bf4e9e61094397fe3d0413ab01248bd0fa7fd492 Mon Sep 17 00:00:00 2001
+From: Jules Mercier <jules@les-mercier.fr>
+Date: Sun, 6 Dec 2026 14:20:00 +0100
+Subject: [PATCH] tee: qseecom: register a QSEE log buffer and expose it via
+ debugfs
+
+keymaster's generate_key fails in the secure world with -49, and there is
+no way to see why: a trusted application logs with qsee_log(), but that
+output goes to QSEE's log ring, and this platform has no tz-log driver to
+read it. Debugging the failure is guesswork without it.
+
+QSEE writes its log into a buffer the HLOS registers with the
+register-log-buffer command (QSEE_OS/APP_MGR function 6). Allocate one
+from the device's TZ pool at probe, register it, and expose it read-only
+through debugfs as qcom_qseecom_tee/qsee_log. The buffer is handed over
+raw: its ring layout is left to the reader (strings(1) on the dump is
+enough to recover the messages), which keeps no format assumptions in the
+kernel.
+
+Best-effort: if registration is unsupported or fails, the driver logs a
+warning and carries on without the debugfs file. The buffer is freed and
+the debugfs tree removed on unbind.
+
+Signed-off-by: Jules Mercier <jules@les-mercier.fr>
+---
+ drivers/firmware/qcom/qcom_scm.c       | 50 ++++++++++++++++++++++++++
+ drivers/tee/qseecom/core.c             | 48 +++++++++++++++++++++++++
+ include/linux/firmware/qcom/qcom_scm.h |  7 ++++
+ 3 files changed, 105 insertions(+)
+
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index a529a614b..176c86cc0 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -126,6 +126,7 @@ enum qcom_scm_qseecom_tz_cmd_app {
+ 	QSEECOM_TZ_CMD_APP_SEND			= 1,
+ 	QSEECOM_TZ_CMD_APP_SHUTDOWN		= 2,
+ 	QSEECOM_TZ_CMD_APP_LOOKUP		= 3,
++	QSEECOM_TZ_CMD_APP_REGISTER_LOG_BUF	= 6,
+ 	QSEECOM_TZ_CMD_APP_LOAD_SERVICES	= 7,
+ };
+ 
+@@ -2573,6 +2574,55 @@ int qcom_scm_qseecom_load_service_image(void *img, size_t mdt_len,
+ }
+ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_load_service_image);
+ 
++/**
++ * qcom_scm_qseecom_register_log_buffer() - Give QSEE a buffer to log into.
++ * @phys: Physical address of a TZ-accessible buffer.
++ * @len:  Its length.
++ *
++ * Registers an HLOS-owned buffer as QSEE's log ring. Once registered, QSEE and
++ * the trusted applications it runs append their qsee_log() output here, which
++ * is otherwise invisible to Linux: there is no tz-log driver on this platform.
++ * The buffer stays owned by the caller and must outlive the registration.
++ *
++ * Return: Zero on success, nonzero on failure.
++ */
++int qcom_scm_qseecom_register_log_buffer(phys_addr_t phys, size_t len)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	struct qcom_scm_desc desc = {};
++	int status;
++
++	if (!phys || !len)
++		return -EINVAL;
++
++	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
++	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
++	desc.cmd = QSEECOM_TZ_CMD_APP_REGISTER_LOG_BUF;
++	/*
++	 * arg0 is the buffer address: it must be marked as a read-write buffer
++	 * (not a plain value), or QSEE rejects it as an invalid address. The
++	 * kernel passes arginfo through verbatim; QSEE reads it to tell an
++	 * address argument from a value one.
++	 */
++	desc.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_RW);
++	desc.args[0] = phys;
++	desc.args[1] = len;
++
++	status = qcom_scm_qseecom_call(&desc, &res);
++	if (status)
++		return status;
++
++	if (res.result != QSEECOM_RESULT_SUCCESS) {
++		dev_dbg(__scm->dev,
++			"qseecom: register log buffer rejected: result %llu, type %llu, data %llu\n",
++			res.result, res.resp_type, res.data);
++		return -EIO;
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_register_log_buffer);
++
+ /**
+  * qcom_scm_qseecom_app_shutdown() - Unload a QSEE application.
+  * @app_id: The ID of the application to unload.
+diff --git a/drivers/tee/qseecom/core.c b/drivers/tee/qseecom/core.c
+index dd55f4a42..5989323c6 100644
+--- a/drivers/tee/qseecom/core.c
++++ b/drivers/tee/qseecom/core.c
+@@ -30,6 +30,7 @@
+ #include <linux/capability.h>
+ #include <linux/clk.h>
+ #include <linux/cleanup.h>
++#include <linux/debugfs.h>
+ #include <linux/errno.h>
+ #include <linux/firmware.h>
+ #include <linux/list.h>
+@@ -71,6 +72,9 @@
+ /* Physical alignment TZ requires of an application image. */
+ #define QSEECOM_TEE_IMAGE_ALIGN		SZ_4M
+ 
++/* QSEE log ring handed to the secure world; read back through debugfs. */
++#define QSEECOM_TEE_LOG_SIZE		SZ_64K
++
+ /* Sanity bound on one invoke's staging buffer, request plus response plus
+  * every patched buffer.
+  */
+@@ -151,6 +155,9 @@ struct qseecom_tee {
+ 	struct mutex apps_lock;
+ 	u32 next_app_gen;
+ 	struct list_head apps;
++	void *log_va;
++	struct debugfs_blob_wrapper log_blob;
++	struct dentry *log_dir;
+ };
+ 
+ /**
+@@ -1828,6 +1835,42 @@ static const struct tee_desc qseecom_tee_supp_desc = {
+ 	.flags = TEE_DESC_PRIVILEGED,
+ };
+ 
++static void qseecom_tee_setup_log(struct qseecom_tee *qtee)
++{
++	phys_addr_t phys;
++	int ret;
++
++	qtee->log_va = qcom_tzmem_alloc(qtee->mempool, QSEECOM_TEE_LOG_SIZE,
++					GFP_KERNEL);
++	if (!qtee->log_va)
++		return;
++
++	memset(qtee->log_va, 0, QSEECOM_TEE_LOG_SIZE);
++	phys = qcom_tzmem_to_phys(qtee->log_va);
++	if (!phys)
++		goto err_free;
++
++	ret = qcom_scm_qseecom_register_log_buffer(phys, QSEECOM_TEE_LOG_SIZE);
++	if (ret) {
++		dev_warn(qtee->dev, "QSEE log buffer registration failed: %d\n",
++			 ret);
++		goto err_free;
++	}
++
++	qtee->log_blob.data = qtee->log_va;
++	qtee->log_blob.size = QSEECOM_TEE_LOG_SIZE;
++	qtee->log_dir = debugfs_create_dir("qcom_qseecom_tee", NULL);
++	debugfs_create_blob("qsee_log", 0400, qtee->log_dir, &qtee->log_blob);
++
++	dev_info(qtee->dev,
++		 "QSEE log registered; read debugfs qcom_qseecom_tee/qsee_log\n");
++	return;
++
++err_free:
++	qcom_tzmem_free(qtee->log_va);
++	qtee->log_va = NULL;
++}
++
+ static void qseecom_tee_ce_put(void *data)
+ {
+ 	struct clk *clk = data;
+@@ -1926,6 +1969,7 @@ static int qseecom_tee_probe(struct platform_device *pdev)
+ 				     "failed to create TZ memory pool\n");
+ 
+ 	qseecom_tee_enable_ce(qtee);
++	qseecom_tee_setup_log(qtee);
+ 
+ 	qtee->pool = qseecom_tee_pool_new();
+ 	if (IS_ERR(qtee->pool))
+@@ -1975,6 +2019,10 @@ static void qseecom_tee_remove(struct platform_device *pdev)
+ 	struct qseecom_tee *qtee = platform_get_drvdata(pdev);
+ 	struct qseecom_tee_app *app, *tmp;
+ 
++	debugfs_remove_recursive(qtee->log_dir);
++	if (qtee->log_va)
++		qcom_tzmem_free(qtee->log_va);
++
+ 	tee_device_unregister(qtee->supp_teedev);
+ 	tee_device_unregister(qtee->teedev);
+ 	tee_shm_pool_free(qtee->pool);
+diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+index df883469f..f8b178246 100644
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -195,6 +195,7 @@ int qcom_scm_qseecom_app_load(void *img, size_t mdt_len, size_t img_len,
+ int qcom_scm_qseecom_app_shutdown(u32 app_id);
+ int qcom_scm_qseecom_load_service_image(void *img, size_t mdt_len,
+ 					size_t img_len);
++int qcom_scm_qseecom_register_log_buffer(phys_addr_t phys, size_t len);
+ int qcom_scm_qseecom_listener_register(struct qcom_scm_qseecom_listener *listener);
+ int qcom_scm_qseecom_listener_unregister(struct qcom_scm_qseecom_listener *listener);
+ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
+@@ -224,6 +225,12 @@ static inline int qcom_scm_qseecom_load_service_image(void *img, size_t mdt_len,
+ 	return -EINVAL;
+ }
+ 
++static inline int qcom_scm_qseecom_register_log_buffer(phys_addr_t phys,
++						       size_t len)
++{
++	return -EINVAL;
++}
++
+ static inline int qcom_scm_qseecom_app_send(u32 app_id,
+ 					    void *req, size_t req_size,
+ 					    void *rsp, size_t rsp_size)
+-- 
+2.56.1
+

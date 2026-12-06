@@ -1,0 +1,53 @@
+--- a/qseecom-supplicant-24d9a6ae7233447acaef937d3633089c5673b678.c
++++ b/qseecom-supplicant-24d9a6ae7233447acaef937d3633089c5673b678.c
+@@ -27,6 +27,7 @@
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#include <time.h>
+ 
+ #include <linux/bsg.h>
+ #include <linux/tee.h>
+@@ -476,6 +477,34 @@
+ 	return 0;
+ }
+ 
++/*
++ * Listener 11, time services, as libdrmtime.so does on Android. keymaster64
++ * asks it for the wall clock when it stamps a key's creation time, and fails
++ * the whole operation if it cannot get it. Request: a u32 command at +0
++ * (0x302 getutcsec and 0x305 gethlosutc want seconds; 0x304 gettimems wants
++ * milliseconds). Reply: 0 at +0, then the time at +4 -- seconds as a u32, or
++ * milliseconds as a u64. The TA reads the value at +4 and takes -1 for failure.
++ */
++static int time_serve(uint8_t *b)
++{
++	uint32_t cmd = *(uint32_t *)b;
++	struct timespec ts;
++
++	if (clock_gettime(CLOCK_REALTIME, &ts))
++		return -1;
++	memset(b, 0, 16);
++	if (cmd == 0x304) {	/* milliseconds, u64 */
++		uint64_t ms = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++
++		memcpy(b + 4, &ms, sizeof(ms));
++	} else {		/* seconds, u32 (0x302 getutcsec, 0x305 gethlosutc) */
++		uint32_t sec = (uint32_t)ts.tv_sec;
++
++		memcpy(b + 4, &sec, sizeof(sec));
++	}
++	return 0;
++}
++
+ static struct listener {
+ 	uint32_t id, size;
+ 	int (*serve)(uint8_t *buf);
+@@ -484,6 +513,7 @@
+ 	{ .id = 10, .size = 0x5000, .serve = fs_serve },
+ 	{ .id = 28672, .size = 0x7e000, .serve = gpfs_serve },
+ 	{ .id = 8192, .size = 0x6000, .serve = rpmb_serve },	/* page aligned */
++	{ .id = 11, .size = 0x5000, .serve = time_serve },
+ };
+ 
+ static int supp_fd = -1;

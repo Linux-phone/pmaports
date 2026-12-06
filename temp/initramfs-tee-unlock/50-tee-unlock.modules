@@ -1,0 +1,3 @@
+# TEE backend providing /dev/tee0 + /dev/teepriv0 for keymaster (qseecom).
+# mkinitfs pulls dependencies (tee core) automatically.
+qseecomtee

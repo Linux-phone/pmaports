@@ -2,7 +2,7 @@
 pkgname=qseecom-supplicant
 _commit=24d9a6ae7233447acaef937d3633089c5673b678
 pkgver=0.1.0_git20261203
-pkgrel=0
+pkgrel=1
 pkgdesc="Listeners for Qualcomm QSEE trusted apps, for the QSEECOM TEE driver"
 url="https://git.federated.nexus/Henry-Hiles/qseecom-supplicant"
 arch="aarch64"
@@ -13,8 +13,17 @@ _raw="https://git.federated.nexus/api/v1/repos/Henry-Hiles/qseecom-supplicant/ra
 source="
 	$pkgname-$_commit.c::$_raw/qseecom-supplicant.c?ref=$_commit
 	$pkgname-$_commit.service::$_raw/qseecom-supplicant.service?ref=$_commit
+	add-time-listener.patch
 	"
 builddir="$srcdir"
+
+prepare() {
+	# The single-file source is symlinked in from the distfiles cache, and
+	# patch(1) refuses a symlink; replace it with a real copy before patching.
+	cp "$pkgname-$_commit.c" "$pkgname-$_commit.c.real"
+	mv -f "$pkgname-$_commit.c.real" "$pkgname-$_commit.c"
+	default_prepare
+}
 
 build() {
 	${CC:-cc} $CFLAGS -Wall -Wextra -pthread -o qseecom-supplicant \
@@ -35,4 +44,5 @@ package() {
 sha512sums="
 c514e46a2f9d3a2cf50255a8f75105c780df595cb5e5d1281dbe5c311a1e92f1301084ea6baab3b94eb71756ca334df9fbf6fd90d3e33f663c8abee06c8d8ff3  qseecom-supplicant-24d9a6ae7233447acaef937d3633089c5673b678.c
 cd4015df4c2eee625a344f9a2b42452daff65510e72079722c13c593ae7c28abbfed9cd950e7b1ac026fc6c74d44d66d9e8a50f46db1077f586b758287449f6d  qseecom-supplicant-24d9a6ae7233447acaef937d3633089c5673b678.service
+c9d82044eb48d6aab134103025aafeaa8ffd565a8a48ae4af97ffb8b246110ee93670f0d3877d80defe551ab1304983a7e79a53e9d69e8b224768c11884e1dae  add-time-listener.patch
 "
